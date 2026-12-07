@@ -57,12 +57,54 @@
           body: new FormData(form),
           headers: { "X-Requested-With": "XMLHttpRequest" }
         });
-        const result = await response.json();
         if (!response.ok) {
-          throw new Error(result.error || "The request failed.");
+          let message = `The request failed (${response.status}).`;
+          if (response.headers.get("content-type")?.includes("application/json")) {
+            const body = await response.text();
+            try {
+              const result = JSON.parse(body);
+              message = result.error || message;
+            } catch (error) {
+              if (!(error instanceof SyntaxError)) {
+                throw error;
+              }
+            }
+          }
+          throw new Error(message);
         }
-        responseText.textContent = result.response ?? "";
+        if (!response.headers.get("content-type")?.startsWith("text/event-stream")) {
+          throw new Error("The server returned an unexpected response.");
+        }
         responseSection.hidden = false;
+        responseText.textContent = "";
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          let eventEnd;
+          while ((eventEnd = buffer.indexOf("\n\n")) !== -1) {
+            const event = buffer.slice(0, eventEnd);
+            buffer = buffer.slice(eventEnd + 2);
+            const lines = event.split(/\r?\n/);
+            const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trimStart();
+            const dataLines = lines
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).replace(/^ /, ""));
+            const data = dataLines.join("\n");
+            if (eventType === "error") {
+              throw new Error(data || "The local model request failed.");
+            }
+            if (dataLines.length > 0) {
+              responseText.textContent += data;
+            }
+          }
+          if (done) {
+            break;
+          }
+        }
       } catch (error) {
         errorMessage.textContent = error instanceof Error
           ? error.message

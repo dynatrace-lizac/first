@@ -1,6 +1,14 @@
 import logging
+from typing import Iterator
 
-from flask import Flask, jsonify, render_template, request
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    render_template,
+    request,
+    stream_with_context,
+)
 from openai import APIError, OpenAI
 
 logger = logging.getLogger(__name__)
@@ -19,20 +27,29 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BODY
 
 
-def get_completion(prompt: str) -> str:
+def get_completion(prompt: str) -> Iterator[str]:
     logger.debug("Processing LLM prompt: prompt_chars=%d", len(prompt))
     logger.debug("Sending completion request: model=gemma4-e4b-ov")
-    completion = client.chat.completions.create(
+    completion_stream = client.chat.completions.create(
         model="gemma4-e4b-ov",
         messages=[
             {"role": "system", "content": "You are a helpful, concise assistant."},
             {"role": "user", "content": prompt},
         ],
         max_tokens=1000,
+        stream=True,
     )
-    answer = completion.choices[0].message.content or ""
-    logger.debug("LLM response complete: response_chars=%d", len(answer))
-    return answer
+
+    def response_chunks():
+        response_chars = 0
+        for chunk in completion_stream:
+            content = chunk.choices[0].delta.content
+            if content:
+                response_chars += len(content)
+                yield content
+        logger.debug("LLM response complete: response_chars=%d", response_chars)
+
+    return response_chunks()
 
 
 def prompt_error(prompt: str, error: str, status: int):
@@ -67,7 +84,9 @@ def submit_prompt():
         )
 
     try:
-        answer = get_completion(prompt)
+        completion = get_completion(prompt)
+        if request.headers.get("X-Requested-With") != "XMLHttpRequest":
+            answer = "".join(completion)
     except APIError:
         logger.exception("Local model request failed")
         return prompt_error(
@@ -77,7 +96,30 @@ def submit_prompt():
             502,
         )
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
-        return jsonify(response=answer)
+        def stream_response():
+            def format_event(content: str, event_type: str = "") -> str:
+                event_header = f"event: {event_type}\n" if event_type else ""
+                data = "\n".join(f"data: {line}" for line in content.split("\n"))
+                return f"{event_header}{data}\n\n"
+
+            try:
+                for content in completion:
+                    yield format_event(content)
+            except APIError:
+                logger.exception("Local model stream failed")
+                error = (
+                    "The local model request failed. Check that the inference server at "
+                    "127.0.0.1:8336 is running and the gemma4-e4b-ov model is available."
+                )
+                yield format_event(error, "error")
+
+        response = Response(
+            stream_with_context(stream_response()),
+            mimetype="text/event-stream",
+        )
+        response.headers["Cache-Control"] = "no-cache"
+        response.headers["X-Accel-Buffering"] = "no"
+        return response
     return render_template(
         "index.html",
         max_prompt_length=MAX_PROMPT_LENGTH,
