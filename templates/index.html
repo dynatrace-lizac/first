@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script type="text/javascript" src="https://js-cdn.dynatracelabs.com/jstag/14868fa4215/bf36965gbs/de0052bf05432238_complete.js" crossorigin="anonymous"></script>
+  <title>Local chat</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" type="image/x-icon">
+  <style>
+    body { font: 16px system-ui, sans-serif; margin: 3rem auto; max-width: 48rem; padding: 0 1rem; }
+    textarea { box-sizing: border-box; min-height: 10rem; width: 100%; }
+    button { margin-top: 0.75rem; padding: 0.5rem 1rem; }
+    pre { background: #f3f4f6; padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .error { color: #b91c1c; }
+    .processing { align-items: center; display: flex; gap: 0.6rem; margin-top: 1rem; }
+    .processing[hidden] { display: none; }
+    .spinner { animation: spin 0.8s linear infinite; border: 3px solid #d1d5db; border-top-color: #2563eb; border-radius: 50%; height: 1rem; width: 1rem; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  </style>
+</head>
+<body>
+  <h1>Local chat</h1>
+  <form id="prompt-form" method="post">
+    <label for="prompt">Enter a prompt</label>
+    <textarea id="prompt" name="prompt" maxlength="{{ max_prompt_length }}" required>{{ prompt or "" }}</textarea>
+    <button id="submit-button" type="submit">Send</button>
+  </form>
+  <p id="processing-status" class="processing" role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span>Request acknowledged. Generating a response...</span>
+  </p>
+  <p id="error-message" class="error" {% if not error %}hidden{% endif %}>{{ error or "" }}</p>
+  <section id="response-section" class="response" {% if response is not defined or response is none %}hidden{% endif %}>
+    <h2>Response</h2>
+    <pre id="response-text">{{ response or "" }}</pre>
+  </section>
+  <script>
+    const form = document.getElementById("prompt-form");
+    const submitButton = document.getElementById("submit-button");
+    const processingStatus = document.getElementById("processing-status");
+    const errorMessage = document.getElementById("error-message");
+    const responseSection = document.getElementById("response-section");
+    const responseText = document.getElementById("response-text");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submitButton.disabled = true;
+      submitButton.textContent = "Processing...";
+      processingStatus.hidden = false;
+      errorMessage.hidden = true;
+      responseSection.hidden = true;
+
+      try {
+        const response = await fetch(form.action || window.location.href, {
+          method: "POST",
+          body: new FormData(form),
+          headers: { "X-Requested-With": "XMLHttpRequest" }
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error || "The request failed.");
+        }
+        responseText.textContent = result.response ?? "";
+        responseSection.hidden = false;
+      } catch (error) {
+        errorMessage.textContent = error instanceof Error
+          ? error.message
+          : "The request failed. Please try again.";
+        errorMessage.hidden = false;
+      } finally {
+        processingStatus.hidden = true;
+        submitButton.disabled = false;
+        submitButton.textContent = "Send";
+      }
+    });
+  </script>
+</body>
+</html>
